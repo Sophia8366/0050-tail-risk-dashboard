@@ -18,6 +18,8 @@ def load_data():
         df = pd.read_csv(csv_path)
         if not df.empty and {"Date", "Risk_Score"}.issubset(df.columns):
             df["Date"] = pd.to_datetime(df["Date"])
+            if "Horizon" not in df.columns:
+                df["Horizon"] = 1
             return df.sort_values("Date"), False
     except Exception:
         pass
@@ -45,6 +47,7 @@ def load_data():
                 "Model": model,
                 "Risk_Score": round(float(scores[i]), 4),
                 "Actual": int(actual[i]),
+                "Horizon": 1,
             })
     return pd.DataFrame(rows), True
 
@@ -69,8 +72,25 @@ selected_features = st.sidebar.multiselect(
     default=["外資 OI 契約金額", "外資 OI 變化量", "VIX 波動率"],
 )
 
-# ── 3. 資料篩選與回測計算 ──
-df = df_all[df_all["Model"] == selected_model].copy().sort_values("Date").reset_index(drop=True)
+# ── 3. 資料篩選與回測計算（隨預測天期連動） ──
+df_model = df_all[df_all["Model"] == selected_model].copy()
+
+if not is_demo and horizon in df_model["Horizon"].unique():
+    df = df_model[df_model["Horizon"] == horizon].sort_values("Date").reset_index(drop=True)
+else:
+    # 在 Demo 模式下，依預測天數對風險分數進行平滑模擬：
+    # 天期越長，雜訊越少（滾動平滑）、對外資中期訊號更穩定
+    df = df_model[df_model["Horizon"] == df_model["Horizon"].min()].sort_values("Date").reset_index(drop=True)
+    if horizon > 1:
+        smooth_window = min(horizon, 15)
+        df["Risk_Score"] = (
+            df["Risk_Score"]
+            .rolling(window=smooth_window, min_periods=1)
+            .mean()
+            .clip(0.05, 0.95)
+            .round(4)
+        )
+
 df["Alert"] = (df["Risk_Score"] >= threshold).astype(int)
 
 # 策略計算：Buy & Hold / Binary OI / Dynamic OI
@@ -92,7 +112,10 @@ df["NAV_Dynamic"] = (1 + df["Ret_Dynamic"]).cumprod()
 # ── 4. 主畫面標題與分頁 ──
 st.title("📊 0050 尾端風險監控與動態避險 Dashboard")
 if is_demo:
-    st.info("目前顯示為 **Demo 模擬資料**。待每天 15:00 後更新 `data/latest_results.csv`，系統將自動切換為最新實證結果。")
+    st.info(
+        f"目前顯示為 **Demo 模擬資料**（已開啟預測視窗 **{horizon} 天** 動態平滑示意）。"
+        "待每天 15:00 後更新 `data/latest_results.csv`，系統將自動切換為最新實證結果。"
+    )
 
 tab1, tab2 = st.tabs(["📈 風險儀表板", "💹 模擬交易介面（預留）"])
 
@@ -109,7 +132,7 @@ with tab1:
     st.markdown("---")
 
     # 圖表一：0050 股價 vs 風險分數
-    st.subheader("1. 0050 走勢與尾端風險分數")
+    st.subheader(f"1. 0050 走勢與尾端風險分數（預測未來 {horizon} 天）")
     fig_price = go.Figure()
     fig_price.add_trace(go.Scatter(x=df["Date"], y=df["Close_0050"], name="0050 收盤價", line=dict(color="#1f77b4")))
     alerts_df = df[df["Alert"] == 1]
@@ -131,37 +154,52 @@ with tab1:
     st.plotly_chart(fig_nav, use_container_width=True)
 
     # 統計指標比較表
-    def calc_stats(ret_series):
+    def calc_stats(ret_series, pos_series):
         nav = (1 + ret_series).cumprod()
         dd = nav / nav.cummax() - 1
         sharpe = (ret_series.mean() / ret_series.std() * np.sqrt(252)) if ret_series.std() > 0 else 0
+        changes = int((pos_series.diff().abs().fillna(0) > 0).sum())
         return {
             "累積報酬": f"{nav.iloc[-1] - 1:.2%}",
             "年化波動率": f"{ret_series.std() * np.sqrt(252):.2%}",
             "最大回撤 (MDD)": f"{dd.min():.2%}",
             "Sharpe Ratio": f"{sharpe:.2f}",
+            "換倉次數": f"{changes} 次",
         }
 
     stats_df = pd.DataFrame({
-        "Buy & Hold": calc_stats(df["Trade_Return"]),
-        "Dynamic OI": calc_stats(df["Ret_Dynamic"]),
-        "Binary OI": calc_stats(df["Ret_Binary"]),
+        "Buy & Hold": calc_stats(df["Trade_Return"], pd.Series(1.0, index=df.index)),
+        "Dynamic OI": calc_stats(df["Ret_Dynamic"], df["Pos_Dynamic"]),
+        "Binary OI": calc_stats(df["Ret_Binary"], df["Pos_Binary"]),
     }).T
     st.dataframe(stats_df, use_container_width=True)
 
     st.markdown("---")
 
-    # 圖表三：Rolling Window 特徵重要性
+    # 圖表三：Rolling Window 特徵重要性（隨 Refit 日期與天期變化）
     st.subheader("3. Rolling Window 特徵重要性（半個月 Refit 動態檢視）")
     refit_dates = pd.bdate_range(df["Date"].min(), df["Date"].max(), freq="2W").strftime("%Y-%m-%d").tolist()
     chosen_refit = st.selectbox("選擇 Refit 檢視日期", refit_dates[::-1])
-    seed_val = abs(hash(chosen_refit)) % (2**32)
+    seed_val = abs(hash(f"{chosen_refit}_{horizon}")) % (2**32)
     imp_rng = np.random.default_rng(seed_val)
     if selected_features:
         raw_imp = imp_rng.uniform(0.05, 0.35, len(selected_features))
-        imp_vals = raw_imp / raw_imp.sum()
+        # 示意：天期越長，中期籌碼類因子（外資 OI / 融資維持率 / 匯率）權重越高
+        boosted = []
+        for feat, val in zip(selected_features, raw_imp):
+            if horizon >= 5 and any(k in feat for k in ["OI", "融資", "匯率", "升降息"]):
+                val *= 1 + min(horizon, 20) * 0.04
+            boosted.append(val)
+        boosted = np.array(boosted)
+        imp_vals = boosted / boosted.sum()
         imp_df = pd.DataFrame({"因子": selected_features, "重要性": imp_vals}).sort_values("重要性")
-        fig_imp = px.bar(imp_df, x="重要性", y="因子", orientation="h", title=f"{chosen_refit} 模型特徵權重（示意）")
+        fig_imp = px.bar(
+            imp_df,
+            x="重要性",
+            y="因子",
+            orientation="h",
+            title=f"{chosen_refit}｜未來 {horizon} 天模型特徵權重（示意）",
+        )
         fig_imp.update_layout(height=300, margin=dict(l=20, r=20, t=40, b=20))
         st.plotly_chart(fig_imp, use_container_width=True)
     else:
