@@ -3,19 +3,16 @@ import pandas as pd
 from datetime import datetime
 
 # 頁面設定
+st.set_page_config(page_title="0050 模擬交易系統", page_icon="💹", layout="wide")
 
 st.title("💹 0050 模擬交易系統")
 st.caption("純模擬下單與部位管理介面（無實盤交易風險）")
 
-# 初始化 Session State（紀錄資金、持股、成本、委託紀錄）
-if "cash" not in st.session_state:
-    st.session_state.cash = 1_000_000.0  # 預設初始資金 100 萬
-if "shares" not in st.session_state:
-    st.session_state.shares = 0          # 持有股數
-if "avg_cost" not in st.session_state:
-    st.session_state.avg_cost = 0.0      # 平均買進成本
-if "orders" not in st.session_state:
-    st.session_state.orders = []         # 交易紀錄
+# 初始化 Session State（改用 setdefault 避免跨頁面切換時閃過 AttributeError）
+st.session_state.setdefault("cash", 1_000_000.0)  # 預設初始資金 100 萬
+st.session_state.setdefault("shares", 0)          # 持有股數
+st.session_state.setdefault("avg_cost", 0.0)      # 平均買進成本
+st.session_state.setdefault("orders", [])         # 交易紀錄
 
 # === 讀取同學主程式同步過來的 0050 股價（含防呆機制） ===
 synced_price = st.session_state.get("latest_0050_price", None)
@@ -24,10 +21,10 @@ if synced_price is not None:
         default_price = float(synced_price)
         is_synced = True
     except (ValueError, TypeError):
-        default_price = 195.0
+        default_price = 88.85
         is_synced = False
 else:
-    default_price = 195.0
+    default_price = 88.85
     is_synced = False
 
 # === 側邊欄：模擬市價設定與帳戶重置 ===
@@ -37,7 +34,7 @@ with st.sidebar:
     if is_synced:
         st.success(f"🔗 已同步主程式 0050 股價：`{default_price:.2f}` 元")
     else:
-        st.info("ℹ️ 尚未偵測到主程式股價，目前使用預設值（可手動調整）")
+        st.info("ℹ️ 尚未偵測到主程式股價，目前使用預設值 `88.85` 元（可手動調整）")
 
     current_price = st.number_input(
         "當前 0050 市價 (元)",
@@ -45,30 +42,36 @@ with st.sidebar:
         max_value=500.0,
         value=default_price,
         step=0.5,
-        help="若同學主程式有設定 st.session_state['latest_0050_price']，此處會自動帶入最新市價；亦可手動微調進行情境測試。"
+        help="若主程式有設定 st.session_state['latest_0050_price']，此處會自動帶入最新市價；亦可手動微調進行情境測試。"
     )
     fee_rate = st.number_input("券商手續費率 (%)", min_value=0.0, max_value=1.0, value=0.1425, step=0.01) / 100
     tax_rate = st.number_input("證交稅率 (ETF 為 0.1%)", min_value=0.0, max_value=1.0, value=0.1, step=0.01) / 100
 
     st.divider()
     if st.button("🔄 重置模擬帳戶 (恢復 100 萬)", use_container_width=True):
-        st.session_state.cash = 1_000_000.0
-        st.session_state.shares = 0
-        st.session_state.avg_cost = 0.0
-        st.session_state.orders = []
+        st.session_state["cash"] = 1_000_000.0
+        st.session_state["shares"] = 0
+        st.session_state["avg_cost"] = 0.0
+        st.session_state["orders"] = []
         st.rerun()
 
+# 安全讀取狀態變數
+cash = float(st.session_state.get("cash", 1_000_000.0))
+shares = int(st.session_state.get("shares", 0))
+avg_cost = float(st.session_state.get("avg_cost", 0.0))
+orders = st.session_state.get("orders", [])
+
 # === 資產總覽 KPI ===
-stock_value = st.session_state.shares * current_price
-total_assets = st.session_state.cash + stock_value
-unrealized_pnl = (current_price - st.session_state.avg_cost) * st.session_state.shares if st.session_state.shares > 0 else 0.0
+stock_value = shares * current_price
+total_assets = cash + stock_value
+unrealized_pnl = (current_price - avg_cost) * shares if shares > 0 else 0.0
 total_pnl = total_assets - 1_000_000.0
 total_return_pct = (total_pnl / 1_000_000.0) * 100
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("總資產 (元)", f"{total_assets:,.0f}", f"{total_return_pct:+.2f}%")
-col2.metric("可用現金 (元)", f"{st.session_state.cash:,.0f}")
-col3.metric("持有股數 (股)", f"{st.session_state.shares:,}", f"均價 {st.session_state.avg_cost:.2f}" if st.session_state.shares > 0 else "無持股")
+col2.metric("可用現金 (元)", f"{cash:,.0f}")
+col3.metric("持有股數 (股)", f"{shares:,}", f"均價 {avg_cost:.2f}" if shares > 0 else "無持股")
 col4.metric("未實現損益 (元)", f"{unrealized_pnl:+,.0f}")
 
 st.divider()
@@ -100,15 +103,15 @@ with left_col:
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
         if action.startswith("買進"):
-            if net_amount > st.session_state.cash:
-                st.error(f"現金不足！需要 {net_amount:,.0f} 元，但目前僅有 {st.session_state.cash:,.0f} 元。")
+            if net_amount > cash:
+                st.error(f"現金不足！需要 {net_amount:,.0f} 元，但目前僅有 {cash:,.0f} 元。")
             else:
-                old_total_cost = st.session_state.avg_cost * st.session_state.shares
-                new_shares = st.session_state.shares + order_shares
-                st.session_state.avg_cost = (old_total_cost + net_amount) / new_shares
-                st.session_state.shares = new_shares
-                st.session_state.cash -= net_amount
-                st.session_state.orders.insert(0, {
+                old_total_cost = avg_cost * shares
+                new_shares = shares + order_shares
+                st.session_state["avg_cost"] = (old_total_cost + net_amount) / new_shares
+                st.session_state["shares"] = new_shares
+                st.session_state["cash"] = cash - net_amount
+                st.session_state["orders"].insert(0, {
                     "時間": timestamp,
                     "方向": "買進",
                     "委託價": order_price,
@@ -120,14 +123,15 @@ with left_col:
                 st.success(f"買進成功！{order_shares:,} 股 @ {order_price:.2f} 元")
                 st.rerun()
         else:
-            if order_shares > st.session_state.shares:
-                st.error(f"持股不足！想賣出 {order_shares:,} 股，但目前僅持有 {st.session_state.shares:,} 股。")
+            if order_shares > shares:
+                st.error(f"持股不足！想賣出 {order_shares:,} 股，但目前僅持有 {shares:,} 股。")
             else:
-                st.session_state.shares -= order_shares
-                st.session_state.cash += net_amount
-                if st.session_state.shares == 0:
-                    st.session_state.avg_cost = 0.0
-                st.session_state.orders.insert(0, {
+                new_shares = shares - order_shares
+                st.session_state["shares"] = new_shares
+                st.session_state["cash"] = cash + net_amount
+                if new_shares == 0:
+                    st.session_state["avg_cost"] = 0.0
+                st.session_state["orders"].insert(0, {
                     "時間": timestamp,
                     "方向": "賣出",
                     "委託價": order_price,
@@ -142,8 +146,8 @@ with left_col:
 # === 委託紀錄區 ===
 with right_col:
     st.subheader("📋 歷史成交紀錄")
-    if st.session_state.orders:
-        df_orders = pd.DataFrame(st.session_state.orders)
+    if orders:
+        df_orders = pd.DataFrame(orders)
         st.dataframe(df_orders, use_container_width=True, hide_index=True)
 
         csv = df_orders.to_csv(index=False).encode("utf-8-sig")
