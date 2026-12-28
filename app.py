@@ -117,11 +117,13 @@ if is_demo:
         "待每天 15:00 後更新 `data/latest_results.csv`，系統將自動切換為最新實證結果。"
     )
 
-tab1, tab2 = st.tabs(["📈 風險儀表板", "💹 模擬交易介面（預留）"])
+tab1, tab2 = st.tabs(["📈 風險儀表板", "💹 模擬交易介面"])
 
 with tab1:
     # KPI 卡片
     latest = df.iloc[-1]
+    # 同步最新 0050 股價給左側分頁「模擬交易系統」
+    st.session_state["latest_0050_price"] = float(latest["Close_0050"])
     alert_label = "🔴 高風險警示" if latest["Alert"] == 1 else "🟢 風險正常"
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("最新資料日期", latest["Date"].strftime("%Y-%m-%d"))
@@ -204,6 +206,11 @@ with tab1:
         st.plotly_chart(fig_imp, use_container_width=True)
     else:
         st.warning("請在左側勾選至少一個特徵因子。")
+
+with tab2:
+    st.subheader("💹 模擬下單與止損警報整合區")
+    st.info("👉 請點擊左側選單的 **「1 模擬交易系統」** 進入模擬下單介面（已自動同步最新 0050 收盤價）。")
+    st.write("後續可於此分頁串接 **④ iPhone / Apple Watch 止損警報推播狀態**。")
 
 with tab2:
     st.subheader("💹 模擬下單與止損警報整合區")
