@@ -189,4 +189,4 @@ if selected_features:
         boosted.append(val)
     boosted = np.array(boosted)
     imp_vals = boosted / boosted.sum()
-    imp_df = pd.DataFrame({"因子": selected_features, "重要性": imp_vals}).sort
+    imp_df = pd.DataFrame({"因子": selected_features, "重要性": imp_vals}).sort_values("重要性")
