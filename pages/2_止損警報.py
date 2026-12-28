@@ -22,31 +22,18 @@ def get_secret(name):
 tg_token = get_secret("TG_TOKEN")
 tg_chat_id = get_secret("TG_CHAT_ID")
 
-with st.sidebar:
-    st.header("⚙️ 止損警報設定")
-    entry_price = st.number_input("買進成本（元）", min_value=1.0, value=195.0, step=0.5)
-    stop_pct = st.slider("固定止損 %", min_value=1.0, max_value=20.0, value=5.0, step=0.5) / 100
-    trail_pct = st.slider("移動止損 %", min_value=1.0, max_value=25.0, value=8.0, step=0.5) / 100
-    ai_med_th = st.slider("AI 中風險門檻", min_value=0.20, max_value=0.60, value=0.40, step=0.01)
-    ai_high_th = st.slider("AI 高風險門檻", min_value=0.30, max_value=0.80, value=0.50, step=0.01)
-    st.markdown("---")
-    if tg_token and tg_chat_id:
-        st.success("✅ 已偵測到 Telegram 金鑰")
-    else:
-        st.warning("⚠️ 尚未設定 `TG_TOKEN` / `TG_CHAT_ID`，目前為「預覽模式」（不會實際發送推播）。")
-
-# ── 2. 取得最新 0050 價格與 AI 風險分數 ──
+# ── 2. 先取得最新 0050 價格與 AI 風險分數（用於預設買進成本）──
 def get_latest_from_csv():
     try:
         df = pd.read_csv("data/latest_results.csv")
         if not df.empty and {"Date", "Risk_Score"}.issubset(df.columns):
             df["Date"] = pd.to_datetime(df["Date"])
             latest_row = df.sort_values("Date").iloc[-1]
-            price = float(latest_row["Close_0050"]) if "Close_0050" in df.columns else entry_price
+            price = float(latest_row["Close_0050"]) if "Close_0050" in df.columns else 88.85
             return float(latest_row["Risk_Score"]), price, latest_row["Date"].strftime("%Y-%m-%d"), False
     except Exception:
         pass
-    return 0.4237, 195.50, "Demo 模擬資料", True
+    return 0.4237, 88.85, "Demo 模擬資料", True
 
 live_score, default_price, signal_date, is_demo = get_latest_from_csv()
 
@@ -64,6 +51,25 @@ def fetch_yf_price():
 
 current_price, price_src = fetch_yf_price()
 
+# ── 3. 側邊欄設定（預設自動帶入最新現價）──
+with st.sidebar:
+    st.header("⚙️ 止損警報設定")
+    entry_price = st.number_input(
+        "買進成本（元）",
+        min_value=1.0,
+        value=round(float(current_price), 2),
+        step=0.5,
+    )
+    stop_pct = st.slider("固定止損 %", min_value=1.0, max_value=20.0, value=5.0, step=0.5) / 100
+    trail_pct = st.slider("移動止損 %", min_value=1.0, max_value=25.0, value=8.0, step=0.5) / 100
+    ai_med_th = st.slider("AI 中風險門檻", min_value=0.20, max_value=0.60, value=0.40, step=0.01)
+    ai_high_th = st.slider("AI 高風險門檻", min_value=0.30, max_value=0.80, value=0.50, step=0.01)
+    st.markdown("---")
+    if tg_token and tg_chat_id:
+        st.success("✅ 已偵測到 Telegram 金鑰")
+    else:
+        st.warning("⚠️ 尚未設定 `TG_TOKEN` / `TG_CHAT_ID`，目前為「預覽模式」（不會實際發送推播）。")
+
 # 紀錄區間最高價（供移動止損計算）
 if "peak_price" not in st.session_state or st.session_state.get("last_entry") != entry_price:
     st.session_state["peak_price"] = max(entry_price, current_price)
@@ -71,10 +77,15 @@ if "peak_price" not in st.session_state or st.session_state.get("last_entry") !=
 else:
     st.session_state["peak_price"] = max(st.session_state["peak_price"], current_price)
 
-peak_price = st.number_input("持有期間最高價（用於移動止損）", min_value=1.0, value=float(st.session_state["peak_price"]), step=0.5)
+peak_price = st.number_input(
+    "持有期間最高價（用於移動止損）",
+    min_value=1.0,
+    value=float(st.session_state["peak_price"]),
+    step=0.5,
+)
 st.session_state["peak_price"] = peak_price
 
-# ── 3. 判斷警報等級（沿用同學的 evaluate 與訊息格式）──
+# ── 4. 判斷警報等級（沿用同學的 evaluate 與訊息格式）──
 def evaluate(entry_p, curr_p, peak_p, s_pct, t_pct, score):
     fixed_stop = entry_p * (1 - s_pct)
     trail_stop = peak_p * (1 - t_pct)
@@ -131,7 +142,7 @@ def send_telegram(text):
         st.error(f"❌ 推播失敗：{r.text[:200]}")
     return ok
 
-# ── 4. 主畫面 KPI 與推播預覽 ──
+# ── 5. 主畫面 KPI 與推播預覽 ──
 alerts, stop_line, pnl = evaluate(entry_price, current_price, peak_price, stop_pct, trail_pct, live_score)
 
 c1, c2, c3, c4 = st.columns(4)
