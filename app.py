@@ -209,9 +209,4 @@ with tab1:
 
 with tab2:
     st.subheader("💹 模擬下單與止損警報整合區")
-    st.info("👉 請點擊左側選單的 **「1 模擬交易系統」** 進入模擬下單介面（已自動同步最新 0050 收盤價）。")
-    st.write("後續可於此分頁串接 **④ iPhone / Apple Watch 止損警報推播狀態**。")
-
-with tab2:
-    st.subheader("💹 模擬下單與止損警報整合區")
     st.write("此分頁預留給組員串接 **③ 模擬交易介面** 與 **④ iPhone / Apple Watch 止損警報推播狀態**。")
